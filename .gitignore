@@ -90,3 +90,6 @@ mobile-app/
 
 # Drain loop logs and transcripts (scripts/drain/)
 .drain/
+
+# bd 1.3.x smart-gate lock (runtime, per clone)
+.beads.gate.lock
