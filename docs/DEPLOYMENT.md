@@ -1,19 +1,24 @@
-# Deployment (single VPS)
+# Deployment
 
-The Go server's production home after the cutover: one VPS running the server
-and Postgres under Kamal, with backups going to S3-compatible object storage
-(habitcraft-vxln.9). The current production setup, Cloud Run plus Cloud SQL, is
-in [GCP_ARCHITECTURE.md](GCP_ARCHITECTURE.md) until the cutover
-(habitcraft-vxln.10) removes it.
+The Go server's production home after the cutover: one Cloud Run service
+serving the API and the web app, on the existing Cloud SQL database
+(habitcraft-vxln.9). The plan was once a VPS with Kamal; on 2026-12-03 it changed
+to staying on GCP, which costs less at current scale and keeps Cloud SQL's
+backups and point-in-time recovery. The current Node setup is in
+[GCP_ARCHITECTURE.md](GCP_ARCHITECTURE.md) until the cutover
+(habitcraft-vxln.10) retires it.
 
-This guide is being built one piece at a time. The Kamal configuration and the
-deploy runbook arrive with habitcraft-vxln.9.2. So far it covers the database
-backups.
+This guide is being built one piece at a time. The Cloud Run configuration and
+the deploy runbook arrive with habitcraft-vxln.9.2. So far it covers the
+optional off-GCP backups below.
 
-## Database backups
+## Database backups (optional, off GCP)
 
-Cloud SQL came with point-in-time recovery. A VPS comes with nothing, so the
-database is backed up by two scripts:
+Cloud SQL backs prod up itself. These scripts are a self-hosting tool and an
+optional copy outside GCP. They were written for a single host running Postgres
+in Docker, so the schedule and restore steps below assume one; adapt them for
+any other setup. Encrypting the dumps is still an open question
+(habitcraft-vxln.9.7). Two scripts do the work:
 
 | Script | What it does |
 |---|---|

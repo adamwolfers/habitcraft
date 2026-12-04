@@ -15,8 +15,8 @@
 //	INSECURE_COOKIES  optional; "true" for local development over plain HTTP
 //	                  (auth cookies without Secure, SameSite=Lax). Never in production.
 //	TRUSTED_PROXY_HOPS optional; default 1, the proxies in front of the server
-//	                  that append to X-Forwarded-For. Production is Kamal on one
-//	                  VPS: kamal-proxy, and nothing else, so 1. Use 0 with nothing
+//	                  that append to X-Forwarded-For. Production is Cloud Run with
+//	                  a domain mapping: one Google front end, so 1. Use 0 with nothing
 //	                  in front. The rate limits depend on it being exact.
 //	SKIP_RATE_LIMIT   optional; "true" turns the rate limits off, for test
 //	                  suites that make many requests from one address, as on
@@ -212,9 +212,9 @@ func runServer(ctx context.Context) error {
 	return httpServer.Shutdown(shutdownCtx)
 }
 
-// defaultTrustedProxyHops is production's topology: kamal-proxy terminates
-// TLS on the VPS and is the only proxy in front of the server
-// (habitcraft-vxln.9). It appends the connecting address to X-Forwarded-For,
+// defaultTrustedProxyHops is production's topology: Cloud Run with a domain
+// mapping, where one Google front end terminates TLS and is the only proxy in
+// front of the server (habitcraft-vxln.9). It appends the connecting address to X-Forwarded-For,
 // making the last entry the only one a client cannot forge.
 const defaultTrustedProxyHops = 1
 
@@ -227,7 +227,7 @@ func trustedProxyHopsFromEnv(value string) (int, error) {
 	}
 	hops, err := strconv.Atoi(value)
 	if err != nil || hops < 0 {
-		return 0, fmt.Errorf("TRUSTED_PROXY_HOPS=%q is not a non-negative integer: it is the number of proxies in front of the server (kamal-proxy alone: 1)", value)
+		return 0, fmt.Errorf("TRUSTED_PROXY_HOPS=%q is not a non-negative integer: it is the number of proxies in front of the server (one proxy, such as Cloud Run's front end: 1)", value)
 	}
 	return hops, nil
 }

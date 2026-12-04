@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestTrustedProxyHopsDefaultsToKamalProxyAlone(t *testing.T) {
+func TestTrustedProxyHopsDefaultsToOneProxy(t *testing.T) {
 	if hops, err := trustedProxyHopsFromEnv(""); err != nil || hops != 1 {
 		t.Errorf("unset: %d, %v; want 1", hops, err)
 	}

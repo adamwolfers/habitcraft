@@ -187,8 +187,8 @@ token hashes are interchangeable with the Node backend's.
   they hold for the one instance production runs.
 - **The client's address** is the connection's, or behind proxies the
   `X-Forwarded-For` entry the nearest `TRUSTED_PROXY_HOPS` proxies appended,
-  never anything before it. The binary defaults to 1, for kamal-proxy on the
-  VPS (habitcraft-vxln.9). The package's zero value is 0, which ignores the
+  never anything before it. The binary defaults to 1, for the one Google front
+  end in front of Cloud Run (habitcraft-vxln.9). The package's zero value is 0, which ignores the
   header. An IPv6 client counts as its /56, as express-rate-limit's does. The
   security log records the same address. See AUTHENTICATION.md, "Rate
   limiting depends on a bounded proxy trust boundary".

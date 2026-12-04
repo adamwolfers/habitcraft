@@ -24,7 +24,7 @@ It is being **rebuilt side by side** on a new stack (decided 2026-10-10). The cu
   - **Habit detail**: a month calendar for backfilling past days and adding notes, plus completion rates over 30 and 365 days.
   - **Habits** and **Profile** pages for management: adding, renaming, archiving, restoring and deleting habits (decided 2026-10-21), and the account's name, email, password and deletion.
   - The per-habit Week/Month toggles are not carried over. Deliberately, **habits are daily only** (no other schedules) and there is **no streak tracking**.
-- **Hosting:** a single VPS deployed with Kamal, replacing Cloud Run + Cloud SQL.
+- **Hosting:** stays on Cloud Run + Cloud SQL (decided 2026-12-03, replacing the earlier plan of a VPS with Kamal). The Go binary runs as one Cloud Run service on the existing database. Prod already has every migration, so the cutover moves no data.
 - **Testing:** acceptance-test-driven development using Dave Farley's four-layer model (test cases in domain language → DSL → protocol drivers → system), in TypeScript. The same acceptance suite proves the Node → Go parity. See [docs/TESTING.md](docs/TESTING.md#acceptance-tests-four-layer-atdd).
 - **Native mobile apps** move out of this repository; the Expo app here is retired at cutover.
 
@@ -141,7 +141,7 @@ See [GETTING_STARTED.md](./GETTING_STARTED.md) for detailed setup instructions.
 - **[GETTING_STARTED.md](./GETTING_STARTED.md)** - Quick start and setup guide
 - **[AUTHENTICATION.md](./AUTHENTICATION.md)** - JWT authentication implementation guide
 - **[GCP Architecture](./docs/GCP_ARCHITECTURE.md)** - Production deployment guide (Cloud Run + Cloud SQL)
-- **[Deployment (VPS)](./docs/DEPLOYMENT.md)** - The Go server's single-VPS deployment, being built in habitcraft-vxln.9; so far its database backups and the restore procedure
+- **[Deployment](./docs/DEPLOYMENT.md)** - The Go server's Cloud Run deployment, being built in habitcraft-vxln.9; so far the optional off-GCP database backups and their restore procedure
 - **[API Specification](./shared/api-spec/openapi.yaml)** - The API contract: enforced against every backend integration response, generates the clients' types and limits, and gated for breaking changes ([how](./shared/api-spec/README.md))
 - **[Database Migrations](./db/README.md)** - the SQL migrations (the source of truth for the schema) and how each environment applies them
 - **[Generated Schema](./server/schema/schema.sql)** - `pg_dump` of those migrations, regenerated and diffed in CI
