@@ -16,3 +16,6 @@ frontend_url    = "https://www.habitcraft.org"
 api_domain      = "api.habitcraft.org"
 frontend_domain = "www.habitcraft.org"
 apex_domain     = "habitcraft.org"
+
+# The Go server's staging hostname until the cutover (habitcraft-vxln.9.4)
+server_domain = "next.habitcraft.org"

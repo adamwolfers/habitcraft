@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestTrustedProxyHopsDefaultsToOneProxy(t *testing.T) {
@@ -79,5 +81,27 @@ func TestWaitForDatabaseGivesUpWithTheLastError(t *testing.T) {
 	err := waitForDatabase(t.Context(), ping, 20*time.Millisecond, time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("%v; want the ping's error", err)
+	}
+}
+
+// Production's DATABASE_URL carries no password: Cloud Run cannot splice the
+// db-password secret into it, so the secret arrives as PGPASSWORD and pgx
+// fills it in (infrastructure/terraform/gcp/prod/server.tf). This pins that
+// pgx behaviour, and that the Cloud SQL socket gets no TLS.
+func TestDatabaseURLTakesItsPasswordFromPGPASSWORD(t *testing.T) {
+	t.Setenv("PGPASSWORD", "from-the-secret")
+	config, err := pgxpool.ParseConfig("host=/cloudsql/habitcraft-prod:us-central1:habitcraft-db dbname=habitcraft user=habitcraft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := config.ConnConfig
+	if conn.Password != "from-the-secret" {
+		t.Errorf("password = %q, want PGPASSWORD's value", conn.Password)
+	}
+	if conn.Host != "/cloudsql/habitcraft-prod:us-central1:habitcraft-db" || conn.Database != "habitcraft" || conn.User != "habitcraft" {
+		t.Errorf("host, database, user = %q, %q, %q", conn.Host, conn.Database, conn.User)
+	}
+	if conn.TLSConfig != nil {
+		t.Error("TLS is configured on the Unix socket")
 	}
 }

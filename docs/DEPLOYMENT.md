@@ -1,21 +1,153 @@
 # Deployment
 
-The Go server's production home after the cutover: one Cloud Run service
-serving the API and the web app, on the existing Cloud SQL database
-(habitcraft-vxln.9). The plan was once a VPS with Kamal; on 2026-12-03 it changed
-to staying on GCP, which costs less at current scale and keeps Cloud SQL's
-backups and point-in-time recovery. The current Node setup is in
-[GCP_ARCHITECTURE.md](GCP_ARCHITECTURE.md) until the cutover
-(habitcraft-vxln.10) retires it.
+The Go server's production home: one Cloud Run service, `habitcraft-server`,
+serving the API and the web app on the existing Cloud SQL database
+(habitcraft-vxln.9). On 2026-12-03 the plan changed from a VPS with Kamal to
+staying on GCP, which costs less at current scale and keeps Cloud SQL's daily
+backups and point-in-time recovery. Until the cutover (habitcraft-vxln.10) the
+service runs on a staging hostname, beside the Node services described in
+[GCP_ARCHITECTURE.md](GCP_ARCHITECTURE.md).
 
-This guide is being built one piece at a time. The Cloud Run configuration and
-the deploy runbook arrive with habitcraft-vxln.9.2. So far it covers the
-optional off-GCP backups below.
+## What runs where
+
+All of it is in
+[`infrastructure/terraform/gcp/prod/server.tf`](../infrastructure/terraform/gcp/prod/server.tf).
+
+| Resource | What it is |
+|---|---|
+| `habitcraft-server` (Cloud Run service) | `server/Dockerfile`'s default target, the API and the web app on one origin. It scales from 0 to **at most 1** instance, because rate limits live in process memory ([server/README.md](../server/README.md)). |
+| `habitcraft-server-migrate` (Cloud Run job) | The same Dockerfile's `migrate` target, running `habitcraft migrate`. Until the cutover, prod also keeps the dbmate job `habitcraft-migrations`. Both record what they apply in `schema_migrations`, so either can run. |
+| Staging domain mapping | `var.server_domain` → the service, with a Google-managed certificate. |
+| `server-service` (service account) | Cloud SQL client and the `db-password` and `jwt-secret` secrets, nothing else. The job reuses `migrations-service`. |
+
+Images live in the existing Artifact Registry repository,
+`us-central1-docker.pkg.dev/habitcraft-prod/habitcraft-containers/`, as
+`server` and `server-migrate`, each tagged with the git SHA and `latest`.
+Terraform creates the service and the job from `:latest` and then ignores the
+image, so deploys never touch Terraform.
+
+**Configuration.** The binary reads `DATABASE_URL`, but Cloud Run cannot splice
+a secret into a longer value. `DATABASE_URL` therefore names the Cloud SQL
+socket, database and user without a password, and pgx reads the password from
+`PGPASSWORD`, which comes from `db-password`. A unit test in
+`server/cmd/habitcraft/main_test.go` pins that behaviour. `JWT_SECRET` is the
+Node backend's secret, so a session started on one server is valid on the
+other. `TRUSTED_PROXY_HOPS=1`: one Google front end sits in front of the
+server, whether a request comes through the domain mapping or the `run.app` URL
+([AUTHENTICATION.md](../AUTHENTICATION.md)).
+
+**Health.** The startup probe calls `/health`, which answers 503 while the
+database is unreachable, so a revision that cannot reach Cloud SQL never takes
+traffic. There is no liveness probe, because a database blip would restart a
+healthy process. `/health` does not exercise the product, so every deploy ends
+with the [smoke check](TESTING.md#post-deploy-smoke-check).
+
+## First deploy
+
+Once, from a machine with `gcloud` signed in to `habitcraft-prod`.
+habitcraft-vxln.9.6 is the checklist for confirming it worked.
+
+1. **Choose the staging hostname** and set `server_domain` in
+   `infrastructure/terraform/gcp/prod/terraform.tfvars` (gitignored; see
+   `terraform.tfvars.example`).
+2. **Push both images**, because Cloud Run refuses to create a service or job
+   whose image does not exist. Run this from the repo root:
+
+   ```bash
+   REPO=us-central1-docker.pkg.dev/habitcraft-prod/habitcraft-containers
+   SHA=$(git rev-parse HEAD)
+   gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+   docker build --platform linux/amd64 -f server/Dockerfile -t $REPO/server:$SHA -t $REPO/server:latest .
+   docker build --platform linux/amd64 -f server/Dockerfile --target migrate -t $REPO/server-migrate:$SHA -t $REPO/server-migrate:latest .
+   docker push --all-tags $REPO/server
+   docker push --all-tags $REPO/server-migrate
+   ```
+
+3. **Apply.** The plan should only add resources:
+
+   ```bash
+   cd infrastructure/terraform/gcp/prod
+   gcloud auth application-default login   # if plan reports invalid_grant
+   terraform plan
+   terraform apply
+   ```
+
+4. **Add the DNS record** at IONOS. Create a CNAME from the hostname to
+   `ghs.googlehosted.com`, as for `www` and `api`. `terraform output
+   server_domain_dns` lists the records Google expects. The certificate is
+   issued once the record resolves, usually within 15 minutes and sometimes
+   longer. Check its progress with:
+
+   ```bash
+   gcloud beta run domain-mappings describe --domain <hostname> --region us-central1
+   ```
+
+5. **Smoke check** the hostname: `scripts/smoke-check.sh https://<hostname>`.
+
+## Routine deploy
+
+CI does these steps on every push to `master` (habitcraft-vxln.9.5). By hand
+they are:
+
+```bash
+# 1. Build and push both images as in "First deploy", step 2
+# 2. Migrate. A failed migration stops the deploy here
+gcloud run jobs deploy habitcraft-server-migrate --region us-central1 --image $REPO/server-migrate:$SHA
+gcloud run jobs execute habitcraft-server-migrate --region us-central1 --wait
+# 3. Deploy a new revision; it takes traffic once its startup probe passes
+gcloud run deploy habitcraft-server --region us-central1 --image $REPO/server:$SHA
+# 4. Use the product once
+scripts/smoke-check.sh https://<hostname>
+```
+
+Migrations are forward-only ([db/README.md](../db/README.md)). Run them before
+the new revision so that the old revision, which keeps serving until then,
+only ever sees a schema at least as new as the one it was built against.
+
+## Rollback
+
+Send all traffic back to the previous revision. The rollback does not wait for
+a new image or build:
+
+```bash
+gcloud run revisions list --service habitcraft-server --region us-central1
+gcloud run services update-traffic habitcraft-server --region us-central1 \
+  --to-revisions <previous-revision>=100
+```
+
+A pinned revision keeps all the traffic, so the next `gcloud run deploy` goes
+nowhere until traffic follows the latest revision again:
+
+```bash
+gcloud run services update-traffic habitcraft-server --region us-central1 --to-latest
+```
+
+A rollback never undoes a migration. If a migration is the problem, fix it
+forward with a new one. To recover lost data, use Cloud SQL's point-in-time
+recovery: clone the instance to a time before the damage
+(`gcloud sql instances clone habitcraft-db <new-name> --point-in-time <RFC 3339 time>`),
+then copy the data back or repoint the services.
+
+## Logs
+
+```bash
+# The service
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="habitcraft-server"' \
+  --project habitcraft-prod --limit 50 --freshness 1h
+# The migrate job's last runs
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="habitcraft-server-migrate"' \
+  --project habitcraft-prod --limit 50 --freshness 1d
+```
+
+The server logs with `slog` to stderr, and Cloud Run attaches each line to the
+revision that wrote it. In the console, open Cloud Run → `habitcraft-server`
+→ Logs.
 
 ## Database backups (optional, off GCP)
 
-Cloud SQL backs prod up itself. These scripts are a self-hosting tool and an
-optional copy outside GCP. They were written for a single host running Postgres
+Cloud SQL backs prod up itself (daily, with point-in-time recovery; see
+[Rollback](#rollback)). These scripts are a self-hosting tool and an optional
+copy outside GCP. Nothing runs them today. They were written for a single host running Postgres
 in Docker, so the schedule and restore steps below assume one; adapt them for
 any other setup. Encrypting the dumps is still an open question
 (habitcraft-vxln.9.7). Two scripts do the work:
@@ -47,8 +179,8 @@ Safety properties, each covered by that test:
 ### Settings
 
 Each setting is an environment variable, so any S3-compatible provider works
-(Backblaze B2, Cloudflare R2, Hetzner, Wasabi, AWS). The real bucket and keys
-come from habitcraft-vxln.9.4.
+(Backblaze B2, Cloudflare R2, Hetzner, Wasabi, AWS). No bucket has been
+chosen; one is needed only to start the off-GCP copy.
 
 | Variable | Meaning |
 |---|---|
@@ -61,7 +193,7 @@ come from habitcraft-vxln.9.4.
 | `BACKUP_KEEP` | How many dumps to keep, 1 to 999. Default 14. |
 | `PG_DUMP`, `PG_RESTORE` | The commands to run. Default `pg_dump` and `pg_restore`. |
 
-Run the Postgres tools inside the database accessory with
+Run the Postgres tools inside the database container with
 `PG_DUMP="docker exec -i <db container> pg_dump"`, and the same for
 `PG_RESTORE`. The data goes through stdin and stdout, so that is all it takes.
 This also keeps the client version the same as the server's, which `pg_dump`
@@ -69,9 +201,9 @@ requires.
 
 ### Schedule: host cron
 
-**Use cron on the host, not a Kamal accessory.** An accessory needs an image
-that has cron, the Postgres client and an S3 client, which we would have to
-build and keep patched. The host already has cron, curl and docker, and the
+**Use cron on the host, not a container.** A scheduler container needs an
+image that has cron, the Postgres client and an S3 client, which we would have
+to build and keep patched. The host already has cron, curl and docker, and the
 scripts need nothing else.
 
 1. Copy `scripts/db-backup.sh`, `scripts/db-restore.sh` and
@@ -90,7 +222,7 @@ scripts need nothing else.
    export BACKUP_S3_REGION=...
    ```
 
-   `habitcraft-db` is the database accessory's container name. Check it with
+   `habitcraft-db` is the database's container name. Check it with
    `docker ps`.
 3. Install the schedule with `crontab -e` as root. This runs daily at 03:17
    UTC:
@@ -146,7 +278,7 @@ it. Never restore over the database that is in use.
      -c 'SELECT count(*) FROM users' -c 'SELECT max(version) FROM schema_migrations'
    ```
 
-5. **Switch over.** Stop the server (`kamal app stop`). Rename the databases,
+5. **Switch over.** Stop the server. Rename the databases,
    keeping the old one until you are satisfied:
 
    ```bash
@@ -155,7 +287,7 @@ it. Never restore over the database that is in use.
      -c 'ALTER DATABASE habitcraft_restored RENAME TO habitcraft'
    ```
 
-   Then start the server (`kamal app boot`). Drop `habitcraft_old` once the
+   Then start the server. Drop `habitcraft_old` once the
    app is confirmed healthy.
 
 The restore does not bring back ownership or grants (`--no-owner --no-acl`).
@@ -164,6 +296,6 @@ server connects as.
 
 ### Restore drill
 
-The first deploy (habitcraft-vxln.9.6) does steps 1–4 against the real
-bucket. Repeat the drill after any change to the scripts, the Postgres version,
-or the provider. A backup that has never been restored is not a backup.
+Before relying on an off-GCP copy, do steps 1–4 against the real bucket.
+Repeat the drill after any change to the scripts, the Postgres version, or the
+provider. A backup that has never been restored is not a backup.

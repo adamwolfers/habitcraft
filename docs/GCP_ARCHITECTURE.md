@@ -14,6 +14,10 @@ Serverless deployment using Google Cloud Platform with scale-to-zero capability 
 
 **Custom domain:** `habitcraft.org` (configured via IONOS DNS + Google-managed SSL certificates)
 
+This page describes the Node services. The Go server that replaces them at the
+cutover (habitcraft-vxln.10) runs beside them as `habitcraft-server` on a
+staging hostname; see [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ---
 
 ## Design Goals

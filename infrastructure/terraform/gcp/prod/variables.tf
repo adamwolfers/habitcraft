@@ -55,3 +55,8 @@ variable "github_repository" {
   type        = string
   default     = "adamwolfers/habitcraft"
 }
+
+variable "server_domain" {
+  description = "Staging hostname for the Go server's Cloud Run domain mapping until the cutover (habitcraft-vxln.9.4)"
+  type        = string
+}

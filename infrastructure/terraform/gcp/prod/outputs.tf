@@ -27,3 +27,18 @@ output "scheduler_service_account" {
   description = "Scheduler service account email"
   value       = google_service_account.scheduler.email
 }
+
+output "server_url" {
+  description = "Go server Cloud Run service URL (run.app)"
+  value       = google_cloud_run_v2_service.server.uri
+}
+
+output "server_service_account" {
+  description = "Go server service account email"
+  value       = google_service_account.server.email
+}
+
+output "server_domain_dns" {
+  description = "DNS records to create at IONOS for the Go server's staging hostname"
+  value       = google_cloud_run_domain_mapping.server_staging.status[0].resource_records
+}
