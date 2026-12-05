@@ -18,4 +18,4 @@ frontend_domain = "www.habitcraft.org"
 apex_domain     = "habitcraft.org"
 
 # The Go server's staging hostname until the cutover (habitcraft-vxln.9.4)
-server_domain = "next.habitcraft.org"
+server_domain = "go.habitcraft.org"
