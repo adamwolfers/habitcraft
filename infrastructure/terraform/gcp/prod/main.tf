@@ -267,6 +267,17 @@ resource "google_cloud_run_v2_service" "backend" {
     type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
     percent = 100
   }
+
+  # CI deploys each revision by git SHA with gcloud, so Terraform leaves the
+  # image and gcloud's client fields alone after creation. Without this, every
+  # apply would redeploy the live service to :latest.
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      client,
+      client_version,
+    ]
+  }
 }
 
 resource "google_cloud_run_v2_service_iam_member" "backend_public" {
@@ -326,6 +337,17 @@ resource "google_cloud_run_v2_service" "frontend" {
   traffic {
     type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
     percent = 100
+  }
+
+  # CI deploys each revision by git SHA with gcloud, so Terraform leaves the
+  # image and gcloud's client fields alone after creation. Without this, every
+  # apply would redeploy the live service to :latest.
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      client,
+      client_version,
+    ]
   }
 }
 
