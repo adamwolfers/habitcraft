@@ -78,24 +78,38 @@ const CASES = [
   ['mobile/e2e/config/testSetup.ts', true, ['mobile']], // not a *.test.* file
   ['mobile/jest.setup.js', true, ['mobile']],
 
-  // --- Go server (habitcraft-vxln.3): no deploy job yet, so one filter ------
-  ['server/habitcraft/health.go', true, ['server']],
+  // --- Go server (habitcraft-vxln.3): tests count as a change, but only what
+  // the image is built from may ship a revision (deploy-server-gcp,
+  // habitcraft-vxln.9.5) ------------------------------------------------------
+  ['server/habitcraft/health.go', true, ['server', 'server-deploy']],
   ['server/habitcraft/habitcraft_test.go', true, ['server']],
-  ['server/internal/api/api.gen.go', true, ['server']], // generated, and verified by verify-api-codegen
-  ['server/go.mod', true, ['server']],
-  ['server/cmd/habitcraft/webapp.go', true, ['server']],
+  ['server/habitcraft/testdata/node-password-transform.json', true, ['server']],
+  ['server/internal/api/api.gen.go', true, ['server', 'server-deploy']], // generated, and verified by verify-api-codegen
+  ['server/go.mod', true, ['server', 'server-deploy']],
+  ['server/cmd/habitcraft/webapp.go', true, ['server', 'server-deploy']],
   ['server/cmd/habitcraft/spa/README.md', false, []],
+  ['server/Dockerfile', true, ['server', 'server-deploy', 'e2e-infra']],
   // The image's context is the repo root; this keeps it to server/ and web/.
-  ['server/Dockerfile.dockerignore', true, ['server', 'e2e-infra']],
+  ['server/Dockerfile.dockerignore', true, ['server', 'server-deploy', 'e2e-infra']],
+  // The dev image and its live reloader never reach production.
+  ['server/Dockerfile.dev', true, ['server', 'e2e-infra']],
+  ['server/.air.toml', true, ['server']],
   ['scripts/go-lint.sh', true, ['tooling']],
   ['scripts/go-api-check.sh', true, ['tooling']],
   ['server/CHANGELOG.md', false, []], // docs: the API check reads it, but no job needs to run for it
 
-  // --- Web app (habitcraft-vxln.8): embedded by the server, so one filter ---
-  ['web/src/App.tsx', true, ['web']],
+  // --- Web app (habitcraft-vxln.8): embedded by the server, so its shipped
+  // files are in server-deploy -----------------------------------------------
+  ['web/src/App.tsx', true, ['web', 'server-deploy']],
   ['web/src/App.test.tsx', true, ['web']],
-  ['web/src/types/api.generated.ts', true, ['web']], // verified by verify-api-codegen
-  ['web/package-lock.json', true, ['web']], // not root tooling
+  ['web/src/test/fakeServer.ts', true, ['web']], // test helpers, not a *.test.* file
+  ['web/src/types/api.generated.ts', true, ['web', 'server-deploy']], // verified by verify-api-codegen
+  ['web/package-lock.json', true, ['web', 'server-deploy']], // not root tooling
+  ['web/index.html', true, ['web', 'server-deploy']],
+  ['web/vite.config.ts', true, ['web', 'server-deploy']],
+  ['web/eslint.config.js', true, ['web']],
+  ['web/.prettierrc', true, ['web']],
+  ['web/Dockerfile.dev', true, ['web', 'e2e-infra']],
   ['web/README.md', false, []],
 
   // --- Other packages -------------------------------------------------------
@@ -103,9 +117,10 @@ const CASES = [
   // `db` gates run-migrations-gcp, so a migration must match it or it never
   // reaches prod. Under 'every' and an extglob, '**' is one segment deep:
   // these cases are the proof that the nested migrations/ still match.
-  ['server/schema/migrations/20250101000000_init.sql', true, ['db', 'server']],
-  ['server/schema/schema.sql', true, ['db', 'server']],
-  ['server/schema/schema.go', true, ['server']], // ships nothing to the database
+  // Both are embedded in the Go binary, so either ships a server revision too.
+  ['server/schema/migrations/20250101000000_init.sql', true, ['db', 'server', 'server-deploy']],
+  ['server/schema/schema.sql', true, ['db', 'server', 'server-deploy']],
+  ['server/schema/schema.go', true, ['server', 'server-deploy']], // ships nothing to the database, but is in the binary
   ['db/Dockerfile', true, ['db', 'e2e-infra']], // production's migrations image
   ['db/Dockerfile.dockerignore', true, ['db', 'e2e-infra']],
   ['db/entrypoint.sh', true, ['db']],
@@ -196,6 +211,8 @@ const TEST_FILE_PATTERNS = [
   '**/playwright*.config.ts',
   '**/.env.test',
   'shared/database/test-fixtures.sql',
+  '**/testdata/**',
+  'web/src/test/**',
 ];
 
 // A job is a deploy job if it builds, pushes or submits an artifact. Detected
@@ -207,6 +224,7 @@ const EXPECTED_DEPLOY_JOBS = [
   'run-migrations-gcp',
   'deploy-backend-gcp',
   'deploy-frontend-gcp',
+  'deploy-server-gcp',
   'build-mobile-preview',
   'build-mobile-production',
 ];

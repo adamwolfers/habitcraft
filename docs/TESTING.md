@@ -316,7 +316,9 @@ front of `server-test` (`SMOKE_TEST_TARGET_URL`, default `:3020`): it passes,
 it fails when the proxy turns every habits request into a 500, it leaves no
 user behind either way, and it makes no logins. They are phase 27 of
 [`scripts/test-all.sh`](#all-tests) and a step of CI's `acceptance-tests` job.
-The deploy job runs the command itself (habitcraft-vxln.9.5).
+CI's `deploy-server-gcp` job runs the command against the staging hostname
+after every deploy, and rolls back when it fails (habitcraft-vxln.9.5;
+[DEPLOYMENT.md](DEPLOYMENT.md#routine-deploy)).
 
 ## Test Infrastructure
 

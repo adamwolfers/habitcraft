@@ -86,8 +86,20 @@ habitcraft-vxln.9.6 is the checklist for confirming it worked.
 
 ## Routine deploy
 
-CI does these steps on every push to `master` (habitcraft-vxln.9.5). By hand
-they are:
+CI's `deploy-server-gcp` job does these steps on a green push to `master`
+that changes what the image is built from: the `server-deploy` filter, which
+is `server/` and `web/` without their tests and dev tooling
+(habitcraft-vxln.9.5). It runs after `run-migrations-gcp`, so when a migration
+lands, dbmate applies it first and `habitcraft migrate` finds nothing to do.
+Deploys queue behind one another and are never cancelled midway.
+
+If the smoke check fails, the job sends all traffic back to the revision that
+was serving before it started, then fails. The broken revision stays deployed
+with no traffic, for its logs. The next deploy undoes the pin, because the job
+runs `update-traffic --to-latest` after every `gcloud run deploy`. To retry the
+same commit, re-run the failed job.
+
+By hand they are:
 
 ```bash
 # 1. Build and push both images as in "First deploy", step 2
@@ -96,6 +108,8 @@ gcloud run jobs deploy habitcraft-server-migrate --region us-central1 --image $R
 gcloud run jobs execute habitcraft-server-migrate --region us-central1 --wait
 # 3. Deploy a new revision; it takes traffic once its startup probe passes
 gcloud run deploy habitcraft-server --region us-central1 --image $REPO/server:$SHA
+#    After a rollback, traffic is pinned and the new revision gets none until:
+gcloud run services update-traffic habitcraft-server --region us-central1 --to-latest
 # 4. Use the product once
 scripts/smoke-check.sh https://<hostname>
 ```

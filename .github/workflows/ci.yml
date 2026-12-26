@@ -115,6 +115,7 @@ jobs:
       workflow: ${{ steps.filter.outputs.workflow }}
       acceptance: ${{ steps.filter.outputs.acceptance }}
       server: ${{ steps.filter.outputs.server }}
+      server-deploy: ${{ steps.filter.outputs.server-deploy }}
       web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@v4
@@ -225,17 +226,34 @@ jobs:
             acceptance:
               - 'acceptance/**'
               - '!**/*.md'
-            # The Go server (the rebuild, habitcraft-vxln). It ships nothing
-            # yet; a server-deploy variant arrives with its deploy job
-            # (habitcraft-vxln.9), split as backend/backend-deploy are above.
+            # The Go server (the rebuild, habitcraft-vxln).
             server:
               - 'server/**'
               - '!**/*.md'
             # The Vite web app (habitcraft-vxln.8), which the Go server embeds.
-            # It ships nothing on its own, so one filter, as for server.
+            # It ships nothing on its own, so it has no deploy variant: its
+            # shipped files are in server-deploy below.
             web:
               - 'web/**'
               - '!**/*.md'
+            # What can change the Go server's image (server/Dockerfile, whose
+            # context is cut to server/ and web/), so deploy-server-gcp ships a
+            # revision only when one can differ (habitcraft-vxln.9.5). The
+            # migrations are under server/schema/, so a schema change ships
+            # too: the job runs habitcraft migrate before deploying. One
+            # extglob, because under 'every' two positive patterns could never
+            # both match.
+            server-deploy:
+              - '@(server|web)/**'
+              - '!**/*.md'
+              - '!**/*_test.go'
+              - '!**/*.test.*'
+              - '!**/testdata/**'
+              - '!web/src/test/**'
+              - '!**/Dockerfile.dev*'
+              - '!server/.air.toml'
+              - '!web/eslint.config.js'
+              - '!web/.prettier*'
 
   # ===========================================
   # CI Configuration Checks
@@ -1520,6 +1538,146 @@ jobs:
           done
           echo "❌ Frontend health check failed"
           exit 1
+
+  # The Go server (habitcraft-vxln.9.5): build both images, migrate, deploy a
+  # new revision, then use the product once through the public hostname. A red
+  # smoke check sends traffic back to the revision that was serving before and
+  # fails the job, so the check is a gate, not an alert (habitcraft-0jq).
+  # docs/DEPLOYMENT.md "Routine deploy" is the same sequence by hand.
+  #
+  # After run-migrations-gcp, so dbmate (production's migrator until cutover,
+  # habitcraft-vxln.10) applies a new migration first and habitcraft migrate
+  # finds nothing to do: the two share schema_migrations and never run at once.
+  # Gated on server-deploy, never `server`, so a test-only change ships
+  # nothing (scripts/verify-ci-filters.js check 4).
+  deploy-server-gcp:
+    name: Deploy Go Server to GCP
+    runs-on: ubuntu-latest
+    needs: [detect-changes, server-unit-tests, web-unit-tests, verify-api-codegen, verify-schema-dump, acceptance-tests, run-migrations-gcp]
+    if: |
+      github.ref == 'refs/heads/master' &&
+      github.event_name == 'push' &&
+      always() &&
+      !failure() &&
+      !cancelled() &&
+      needs.detect-changes.outputs.server-deploy == 'true'
+
+    # Two pushes landing close together must not deploy at once: the second
+    # would record the first's half-deployed revision as the one to roll back
+    # to. Queued, never cancelled, so a deploy is never killed between its
+    # migration and its revision.
+    concurrency:
+      group: deploy-server-gcp
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      REPO: us-central1-docker.pkg.dev/habitcraft-prod/habitcraft-containers
+      REGION: us-central1
+      SERVICE: habitcraft-server
+      MIGRATE_JOB: habitcraft-server-migrate
+      # The staging hostname until cutover (habitcraft-vxln.10)
+      SMOKE_URL: https://go.habitcraft.org
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push the server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REPO }}/server:${{ github.sha }}
+            ${{ env.REPO }}/server:latest
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server,mode=max
+
+      - name: Build and push the migrate image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          target: migrate
+          push: true
+          tags: |
+            ${{ env.REPO }}/server-migrate:${{ github.sha }}
+            ${{ env.REPO }}/server-migrate:latest
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server-migrate,mode=max
+
+      # Whatever takes all the traffic now, which after a rollback is a pinned
+      # revision rather than the latest one.
+      - name: Record the serving revision
+        id: previous
+        run: |
+          REVISION=$(gcloud run services describe "$SERVICE" --region "$REGION" --format=json \
+            | jq -r '[.status.traffic[] | select(.percent == 100)][0].revisionName // empty')
+          echo "Serving now: ${REVISION:-none}"
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+
+      # --wait exits non-zero when the execution fails, which stops the deploy
+      # before a revision that needs the new schema can start.
+      - name: Migrate
+        run: |
+          gcloud run jobs deploy "$MIGRATE_JOB" --region "$REGION" \
+            --image "$REPO/server-migrate:${{ github.sha }}" --quiet
+          gcloud run jobs execute "$MIGRATE_JOB" --region "$REGION" --wait
+
+      # A revision that fails its startup probe never takes traffic, so a
+      # failure here leaves the old revision serving and needs no rollback.
+      # update-traffic --to-latest undoes an earlier rollback's pin; without it
+      # the new revision would get no traffic at all.
+      - name: Deploy a new revision
+        id: deploy
+        run: |
+          gcloud run deploy "$SERVICE" --region "$REGION" \
+            --image "$REPO/server:${{ github.sha }}" --quiet
+          gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest --quiet
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: acceptance/package-lock.json
+
+      # The smoke check needs no browser (playwright.smoke.config.ts).
+      - name: Install the smoke check's dependencies
+        working-directory: acceptance
+        run: npm ci
+
+      - name: Smoke check
+        run: scripts/smoke-check.sh "$SMOKE_URL"
+
+      # Only after a deploy that went through: anything earlier left the old
+      # revision serving. The job stays red, because the smoke check failed.
+      - name: Roll back to the previous revision
+        if: failure() && steps.deploy.outcome == 'success' && steps.previous.outputs.revision != ''
+        run: |
+          echo "::error::Smoke check failed; sending all traffic back to ${{ steps.previous.outputs.revision }}"
+          gcloud run services update-traffic "$SERVICE" --region "$REGION" \
+            --to-revisions "${{ steps.previous.outputs.revision }}=100" --quiet
+          echo "Rolled back. The next deploy moves traffic to the latest revision again."
 
   # ===========================================
   # Mobile EAS Builds
