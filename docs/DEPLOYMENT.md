@@ -151,11 +151,19 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 # The migrate job's last runs
 gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="habitcraft-server-migrate"' \
   --project habitcraft-prod --limit 50 --freshness 1d
+# Warnings and errors only, or one kind of security event
+gcloud logging read 'resource.labels.service_name="habitcraft-server" AND severity>=WARNING' \
+  --project habitcraft-prod --limit 50 --freshness 1d
+gcloud logging read 'resource.labels.service_name="habitcraft-server" AND jsonPayload.event="LOGIN_FAILURE"' \
+  --project habitcraft-prod --limit 50 --freshness 1d
 ```
 
-The server logs with `slog` to stderr, and Cloud Run attaches each line to the
-revision that wrote it. In the console, open Cloud Run → `habitcraft-server`
-→ Logs.
+The binary logs one JSON object per line to stderr, with `severity` and
+`message` keys (`server/cmd/habitcraft/logging.go`, habitcraft-vxln.22). Cloud
+Run attaches each line to the revision that wrote it and stores it as
+`jsonPayload`, so every attribute is a field to filter on and a warning has
+`WARNING` severity. In the console, open Cloud Run → `habitcraft-server` →
+Logs. Locally, `docker compose logs server` shows the same JSON.
 
 ## Database backups (optional, off GCP)
 

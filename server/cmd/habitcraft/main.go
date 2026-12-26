@@ -23,6 +23,9 @@
 //	                  the Node backend. Never in production.
 //
 // "habitcraft migrate" reads DATABASE_URL alone.
+//
+// Both log one JSON object per line to stderr, in Cloud Logging's structured
+// shape; see logging.go.
 package main
 
 import (
@@ -50,6 +53,9 @@ import (
 const shutdownGrace = 10 * time.Second
 
 func main() {
+	// First, so every line is JSON, including what the standard log package
+	// writes (net/http's errors among it), which slog.SetDefault reroutes.
+	slog.SetDefault(newLogger(os.Stderr))
 	command, err := commandFrom(os.Args[1:])
 	if err == nil {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
